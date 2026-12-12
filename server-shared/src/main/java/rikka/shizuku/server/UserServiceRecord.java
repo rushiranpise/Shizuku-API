@@ -21,12 +21,12 @@ public abstract class UserServiceRecord {
 
         @Override
         public void onCallbackDied(IShizukuServiceConnection callback) {
-            if (daemon || getRegisteredCallbackCount() != 0) {
+            if (!isUnused()) {
                 return;
             }
 
             LOGGER.v("Remove service record %s since it does not run as a daemon and all connections are gone", token);
-            removeSelf();
+            removeSelfIfUnused();
         }
     }
 
@@ -125,6 +125,17 @@ public abstract class UserServiceRecord {
     }
 
     public abstract void removeSelf();
+
+    /** Whether nothing is connected to a service that only runs for its connections. */
+    protected final boolean isUnused() {
+        return !daemon && callbacks.getRegisteredCallbackCount() == 0;
+    }
+
+    protected void removeSelfIfUnused() {
+        if (isUnused()) {
+            removeSelf();
+        }
+    }
 
     public void destroy() {
         starting = false;

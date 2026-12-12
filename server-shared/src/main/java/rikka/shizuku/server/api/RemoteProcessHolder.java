@@ -19,8 +19,15 @@ public class RemoteProcessHolder extends IRemoteProcess.Stub {
     private final Process process;
     private final IBinder token;
     private DeathRecipient deathRecipient;
-    private ParcelFileDescriptor in;
-    private ParcelFileDescriptor out;
+
+    /**
+     * Which streams have been handed out. Once each: the pipe is closed here as it is written to
+     * the reply, so keeping it only returned a closed one to a second caller, and a second pipe on
+     * the same stream would have two threads taking turns at its bytes.
+     */
+    private boolean inTaken;
+    private boolean outTaken;
+    private boolean errTaken;
 
     public RemoteProcessHolder(Process process, IBinder token) {
         this.process = process;
@@ -40,12 +47,16 @@ public class RemoteProcessHolder extends IRemoteProcess.Stub {
                 };
                 token.linkToDeath(deathRecipient, 0);
             } catch (Throwable e) {
-                LOGGER.w(e, "linkToDeath");
+                // The owner is already gone, so its death will not be reported and nobody is left
+                // to end the process.
+                LOGGER.w(e, "linkToDeath; destroy process because the owner is dead");
+                deathRecipient = null;
+                destroy();
             }
         }
     }
 
-    private void unlinkDeath() {
+    private synchronized void unlinkDeath() {
         DeathRecipient recipient = deathRecipient;
         if (token != null && recipient != null) {
             deathRecipient = null;
@@ -57,33 +68,42 @@ public class RemoteProcessHolder extends IRemoteProcess.Stub {
     }
 
     @Override
-    public ParcelFileDescriptor getOutputStream() {
-        if (out == null) {
-            try {
-                out = ParcelFileDescriptorUtil.pipeTo(process.getOutputStream());
-            } catch (IOException e) {
-                throw new IllegalStateException(e);
-            }
+    public synchronized ParcelFileDescriptor getOutputStream() {
+        if (outTaken) {
+            throw new IllegalStateException("output stream was already taken");
         }
-        return out;
-    }
-
-    @Override
-    public ParcelFileDescriptor getInputStream() {
-        if (in == null) {
-            try {
-                in = ParcelFileDescriptorUtil.pipeFrom(process.getInputStream());
-            } catch (IOException e) {
-                throw new IllegalStateException(e);
-            }
-        }
-        return in;
-    }
-
-    @Override
-    public ParcelFileDescriptor getErrorStream() {
         try {
-            return ParcelFileDescriptorUtil.pipeFrom(process.getErrorStream());
+            ParcelFileDescriptor pipe = ParcelFileDescriptorUtil.pipeTo(process.getOutputStream());
+            outTaken = true;
+            return pipe;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Override
+    public synchronized ParcelFileDescriptor getInputStream() {
+        if (inTaken) {
+            throw new IllegalStateException("input stream was already taken");
+        }
+        try {
+            ParcelFileDescriptor pipe = ParcelFileDescriptorUtil.pipeFrom(process.getInputStream());
+            inTaken = true;
+            return pipe;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Override
+    public synchronized ParcelFileDescriptor getErrorStream() {
+        if (errTaken) {
+            throw new IllegalStateException("error stream was already taken");
+        }
+        try {
+            ParcelFileDescriptor pipe = ParcelFileDescriptorUtil.pipeFrom(process.getErrorStream());
+            errTaken = true;
+            return pipe;
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
