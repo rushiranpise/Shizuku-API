@@ -21,6 +21,7 @@ class ShizukuServiceConnection extends IShizukuServiceConnection.Stub {
     private final Set<ServiceConnection> connections = new HashSet<>();
     private final ComponentName componentName;
     private IBinder binder;
+    private final IBinder.DeathRecipient deathRecipient = this::died;
 
     public ShizukuServiceConnection(Shizuku.UserServiceArgs args) {
         this.componentName = args.componentName;
@@ -28,56 +29,65 @@ class ShizukuServiceConnection extends IShizukuServiceConnection.Stub {
 
     private boolean dead = false;
 
-    public void addConnection(@Nullable ServiceConnection conn) {
+    public synchronized void addConnection(@Nullable ServiceConnection conn) {
         if (conn != null) {
             connections.add(conn);
         }
     }
 
-    public void removeConnection(@Nullable ServiceConnection conn) {
+    public synchronized void removeConnection(@Nullable ServiceConnection conn) {
         if (conn != null) {
             connections.remove(conn);
         }
     }
 
-    public void clearConnections() {
+    public synchronized void clearConnections() {
         connections.clear();
     }
 
     @Override
     public void connected(IBinder binder) {
+        final Set<ServiceConnection> snapshot;
+        synchronized (this) {
+            snapshot = new HashSet<>(connections);
+            this.binder = binder;
+        }
         MAIN_HANDLER.post(() -> {
-                    for (ServiceConnection conn : connections) {
-                        conn.onServiceConnected(componentName, binder);
-                    }
-                }
-        );
-
-        // Hold the binder, or linkToDeath will not work after reference to
-        // the binder is dropped
-        this.binder = binder;
+            for (ServiceConnection conn : snapshot) {
+                conn.onServiceConnected(componentName, binder);
+            }
+        });
 
         try {
-            this.binder.linkToDeath(this::died, 0);
+            binder.linkToDeath(deathRecipient, 0);
         } catch (RemoteException ignored) {
         }
     }
 
     @Override
     public void died() {
-        binder = null;
-
-        if (dead) return;
-        dead = true;
+        final Set<ServiceConnection> snapshot;
+        final IBinder oldBinder;
+        synchronized (this) {
+            oldBinder = this.binder;
+            this.binder = null;
+            if (dead) return;
+            dead = true;
+            snapshot = new HashSet<>(connections);
+            connections.clear();
+        }
+        if (oldBinder != null) {
+            try {
+                oldBinder.unlinkToDeath(deathRecipient, 0);
+            } catch (Throwable ignored) {
+            }
+        }
 
         MAIN_HANDLER.post(() -> {
-                    for (ServiceConnection conn : connections) {
-                        conn.onServiceDisconnected(componentName);
-                    }
-
-                    connections.clear();
-                    ShizukuServiceConnections.remove(this);
-                }
-        );
+            for (ServiceConnection conn : snapshot) {
+                conn.onServiceDisconnected(componentName);
+            }
+            ShizukuServiceConnections.remove(this);
+        });
     }
 }

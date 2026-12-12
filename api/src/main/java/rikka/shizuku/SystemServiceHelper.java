@@ -11,15 +11,15 @@ import androidx.annotation.NonNull;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 @SuppressLint("PrivateApi")
 public class SystemServiceHelper {
 
-    private static final Map<String, IBinder> SYSTEM_SERVICE_CACHE = new HashMap<>();
-    private static final Map<String, Integer> TRANSACT_CODE_CACHE = new HashMap<>();
+    private static final Map<String, IBinder> SYSTEM_SERVICE_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Integer> TRANSACT_CODE_CACHE = new ConcurrentHashMap<>();
 
     private static Method getService;
 
@@ -46,7 +46,9 @@ public class SystemServiceHelper {
             } catch (IllegalAccessException | InvocationTargetException e) {
                 Log.w("SystemServiceHelper", Log.getStackTraceString(e));
             }
-            SYSTEM_SERVICE_CACHE.put(name, binder);
+            if (binder != null) {
+                SYSTEM_SERVICE_CACHE.put(name, binder);
+            }
         }
         return binder;
     }
