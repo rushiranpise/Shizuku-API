@@ -25,6 +25,7 @@ public class ShizukuRemoteProcess extends Process implements Parcelable {
     private IRemoteProcess remote;
     private OutputStream os;
     private InputStream is;
+    private InputStream es;
 
     ShizukuRemoteProcess(IRemoteProcess remote) {
         this.remote = remote;
@@ -69,17 +70,22 @@ public class ShizukuRemoteProcess extends Process implements Parcelable {
 
     @Override
     public InputStream getErrorStream() {
-        try {
-            return new ParcelFileDescriptor.AutoCloseInputStream(remote.getErrorStream());
-        } catch (RemoteException e) {
-            throw new RuntimeException(e);
+        if (es == null) {
+            try {
+                es = new ParcelFileDescriptor.AutoCloseInputStream(remote.getErrorStream());
+            } catch (RemoteException e) {
+                throw new RuntimeException(e);
+            }
         }
+        return es;
     }
 
     @Override
     public int waitFor() throws InterruptedException {
         try {
-            return remote.waitFor();
+            int code = remote.waitFor();
+            CACHE.remove(this);
+            return code;
         } catch (RemoteException e) {
             throw new RuntimeException(e);
         }
@@ -96,8 +102,11 @@ public class ShizukuRemoteProcess extends Process implements Parcelable {
 
     @Override
     public void destroy() {
+        CACHE.remove(this);
+        IRemoteProcess target = remote;
+        if (target == null) return;
         try {
-            remote.destroy();
+            target.destroy();
         } catch (RemoteException e) {
             throw new RuntimeException(e);
         }

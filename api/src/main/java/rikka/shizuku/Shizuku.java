@@ -35,16 +35,16 @@ import moe.shizuku.server.IShizukuService;
 
 public class Shizuku {
 
-    private static IBinder binder;
-    private static IShizukuService service;
+    private static volatile IBinder binder;
+    private static volatile IShizukuService service;
 
-    private static int serverUid = -1;
-    private static int serverApiVersion = -1;
-    private static int serverPatchVersion = -1;
-    private static String serverContext = null;
-    private static boolean permissionGranted = false;
-    private static boolean shouldShowRequestPermissionRationale = false;
-    private static boolean preV11 = false;
+    private static volatile int serverUid = -1;
+    private static volatile int serverApiVersion = -1;
+    private static volatile int serverPatchVersion = -1;
+    private static volatile String serverContext = null;
+    private static volatile boolean permissionGranted = false;
+    private static volatile boolean shouldShowRequestPermissionRationale = false;
+    private static volatile boolean preV11 = false;
     /** Written from the binder thread that receives the server, read by every thread that
      *  registers a sticky listener, so it has to be visible across them. */
     private static volatile boolean binderReady = false;
@@ -132,7 +132,12 @@ public class Shizuku {
             service = null;
             serverUid = -1;
             serverApiVersion = -1;
+            serverPatchVersion = -1;
             serverContext = null;
+            permissionGranted = false;
+            shouldShowRequestPermissionRationale = false;
+            preV11 = false;
+            binderReady = false;
 
             scheduleBinderDeadListeners();
         } else {
@@ -276,7 +281,12 @@ public class Shizuku {
     }
 
     private static void addBinderReceivedListener(@NonNull OnBinderReceivedListener listener, boolean sticky, @Nullable Handler handler) {
-        if (sticky && binderReady) {
+        boolean notifyNow;
+        synchronized (RECEIVED_LISTENERS) {
+            notifyNow = sticky && binderReady;
+            RECEIVED_LISTENERS.add(new ListenerHolder<>(listener, handler));
+        }
+        if (notifyNow) {
             if (handler != null) {
                 handler.post(listener::onBinderReceived);
             } else if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -284,9 +294,6 @@ public class Shizuku {
             } else {
                 MAIN_HANDLER.post(listener::onBinderReceived);
             }
-        }
-        synchronized (RECEIVED_LISTENERS) {
-            RECEIVED_LISTENERS.add(new ListenerHolder<>(listener, handler));
         }
     }
 
@@ -304,20 +311,22 @@ public class Shizuku {
     }
 
     private static void scheduleBinderReceivedListeners() {
+        List<ListenerHolder<OnBinderReceivedListener>> snapshot;
         synchronized (RECEIVED_LISTENERS) {
-            for (ListenerHolder<OnBinderReceivedListener> holder : RECEIVED_LISTENERS) {
-                if (holder.handler != null) {
-                    holder.handler.post(holder.listener::onBinderReceived);
+            binderReady = true;
+            snapshot = new ArrayList<>(RECEIVED_LISTENERS);
+        }
+        for (ListenerHolder<OnBinderReceivedListener> holder : snapshot) {
+            if (holder.handler != null) {
+                holder.handler.post(holder.listener::onBinderReceived);
+            } else {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    holder.listener.onBinderReceived();
                 } else {
-                    if (Looper.myLooper() == Looper.getMainLooper()) {
-                        holder.listener.onBinderReceived();
-                    } else {
-                        MAIN_HANDLER.post(holder.listener::onBinderReceived);
-                    }
+                    MAIN_HANDLER.post(holder.listener::onBinderReceived);
                 }
             }
         }
-        binderReady = true;
     }
 
     /**

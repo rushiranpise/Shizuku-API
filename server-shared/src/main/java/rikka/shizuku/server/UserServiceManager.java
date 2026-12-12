@@ -20,6 +20,7 @@ import android.os.Parcel;
 import android.text.format.DateUtils;
 import android.util.ArrayMap;
 
+import java.io.File;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -94,6 +95,9 @@ public abstract class UserServiceManager {
 
     private void removeUserServiceLocked(UserServiceRecord record) {
         if (userServiceRecords.values().remove(record)) {
+            for (List<UserServiceRecord> list : packageUserServiceRecords.values()) {
+                list.remove(record);
+            }
             record.destroy();
             onUserServiceRecordRemoved(record);
         }
@@ -221,51 +225,29 @@ public abstract class UserServiceManager {
         String cmd = getUserServiceStartCmd(record, key, token, packageName, classname, processNameSuffix, callingUid, use32Bits && AbiUtil.has32Bit(), debug);
         int exitCode;
         try {
-            java.lang.Process process = Runtime.getRuntime().exec("sh");
+            File devNull = new File("/dev/null");
+            java.lang.Process process = new ProcessBuilder("sh")
+                    .redirectOutput(devNull)
+                    .redirectError(devNull)
+                    .start();
             OutputStream os = process.getOutputStream();
             os.write(cmd.getBytes());
             os.flush();
             os.close();
 
             exitCode = process.waitFor();
+            if (exitCode != 0) {
+                throw new IllegalStateException("sh exited with " + exitCode);
+            }
         } catch (Throwable e) {
-            throw new IllegalStateException(e.getMessage());
-        }
-        if (exitCode != 0) {
-            throw new IllegalStateException("sh exited with " + exitCode);
+            LOGGER.w(e, "Failed to start user service %s (%s)", key, token);
+            record.removeSelf();
         }
     }
 
     public abstract String getUserServiceStartCmd(
             UserServiceRecord record, String key, String token, String packageName,
             String classname, String processNameSuffix, int callingUid, boolean use32Bits, boolean debug);
-
-    private void sendUserServiceLocked(IBinder binder, String token) {
-        Map.Entry<String, UserServiceRecord> entry = null;
-        for (Map.Entry<String, UserServiceRecord> e : userServiceRecords.entrySet()) {
-            if (e.getValue().token.equals(token)) {
-                entry = e;
-                break;
-            }
-        }
-
-        if (entry == null) {
-            // A binder for a token this server no longer knows, which is what a record that was
-            // dropped - started too long ago, replaced by a newer version, the client went away -
-            // looks like from the process that was started for it. Throwing here answered the
-            // attaching process with a RuntimeException it cannot act on and left that process
-            // running with nobody holding it; it is told to destroy itself instead, which is what
-            // it would have been told had the record still existed.
-            LOGGER.w("Received binder for unknown/expired token %s; destroying the attaching service", token);
-            destroyOrphanBinder(binder);
-            return;
-        }
-
-        LOGGER.v("Received binder for service record %s", token);
-
-        UserServiceRecord record = entry.getValue();
-        record.setBinder(binder);
-    }
 
     private void destroyOrphanBinder(IBinder binder) {
         if (binder == null || !binder.pingBinder()) {
@@ -289,8 +271,25 @@ public abstract class UserServiceManager {
         Objects.requireNonNull(binder, "binder is null");
         String token = Objects.requireNonNull(options.getString(ShizukuApiConstants.USER_SERVICE_ARG_TOKEN), "token is null");
 
+        boolean orphan = false;
         synchronized (this) {
-            sendUserServiceLocked(binder, token);
+            Map.Entry<String, UserServiceRecord> entry = null;
+            for (Map.Entry<String, UserServiceRecord> e : userServiceRecords.entrySet()) {
+                if (e.getValue().token.equals(token)) {
+                    entry = e;
+                    break;
+                }
+            }
+            if (entry == null) {
+                orphan = true;
+            } else {
+                LOGGER.v("Received binder for service record %s", token);
+                entry.getValue().setBinder(binder);
+            }
+        }
+        if (orphan) {
+            LOGGER.w("Received binder for unknown/expired token %s; destroying the attaching service", token);
+            destroyOrphanBinder(binder);
         }
     }
 
@@ -303,13 +302,16 @@ public abstract class UserServiceManager {
     }
 
     public void removeUserServicesForPackage(String packageName) {
-        List<UserServiceRecord> list = packageUserServiceRecords.get(packageName);
-        if (list != null) {
-            for (UserServiceRecord record : list) {
+        List<UserServiceRecord> snapshot;
+        synchronized (this) {
+            List<UserServiceRecord> list = packageUserServiceRecords.remove(packageName);
+            snapshot = list != null ? new ArrayList<>(list) : null;
+        }
+        if (snapshot != null) {
+            for (UserServiceRecord record : snapshot) {
                 record.removeSelf();
                 LOGGER.i("Remove user service %s for package %s", record.token, packageName);
             }
-            packageUserServiceRecords.remove(packageName);
         }
     }
 
