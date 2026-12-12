@@ -136,6 +136,12 @@ public class ShizukuProvider extends ContentProvider {
                 receiver = new BroadcastReceiver() {
                     @Override
                     public void onReceive(Context context, Intent intent) {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                            // Pre-API 33 dynamic receivers without a signature permission can be sent
+                            // spoofed broadcasts by other apps; query our own ContentProvider instead.
+                            fetchBinderFromProvider(context);
+                            return;
+                        }
                         intent.setExtrasClassLoader(BinderContainer.class.getClassLoader());
                         BinderContainer container = intent.getParcelableExtra(EXTRA_BINDER);
                         if (container != null && container.binder != null) {
@@ -158,6 +164,10 @@ public class ShizukuProvider extends ContentProvider {
             }
         }
 
+        fetchBinderFromProvider(context);
+    }
+
+    private static void fetchBinderFromProvider(@NonNull Context context) {
         Bundle reply;
         try {
             reply = context.getContentResolver().call(Uri.parse("content://" + context.getPackageName() + ".shizuku"),
