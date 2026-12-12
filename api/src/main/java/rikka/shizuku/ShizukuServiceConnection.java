@@ -47,9 +47,15 @@ class ShizukuServiceConnection extends IShizukuServiceConnection.Stub {
 
     @Override
     public void connected(IBinder binder) {
+        if (binder == null) {
+            return;
+        }
+
         final Set<ServiceConnection> snapshot;
+        final IBinder oldBinder;
         synchronized (this) {
             snapshot = new HashSet<>(connections);
+            oldBinder = this.binder;
             this.binder = binder;
         }
         MAIN_HANDLER.post(() -> {
@@ -58,9 +64,22 @@ class ShizukuServiceConnection extends IShizukuServiceConnection.Stub {
             }
         });
 
+        // The server says "connected" again at every bind, with the binder there already is. Linked
+        // once for each binder, or its death is reported as many times as it was linked.
+        if (oldBinder == binder) {
+            return;
+        }
+        if (oldBinder != null) {
+            try {
+                oldBinder.unlinkToDeath(deathRecipient, 0);
+            } catch (Throwable ignored) {
+            }
+        }
         try {
             binder.linkToDeath(deathRecipient, 0);
-        } catch (RemoteException ignored) {
+        } catch (RemoteException e) {
+            // Dead before it could be linked, so nothing else will report it.
+            died();
         }
     }
 

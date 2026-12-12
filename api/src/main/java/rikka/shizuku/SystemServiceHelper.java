@@ -41,6 +41,9 @@ public class SystemServiceHelper {
     public static IBinder getSystemService(@NonNull String name) {
         IBinder binder = SYSTEM_SERVICE_CACHE.get(name);
         if (binder == null) {
+            if (getService == null) {
+                return null;
+            }
             try {
                 binder = (IBinder) getService.invoke(null, name);
             } catch (IllegalAccessException | InvocationTargetException e) {

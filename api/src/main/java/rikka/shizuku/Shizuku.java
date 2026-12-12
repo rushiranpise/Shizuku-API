@@ -75,10 +75,44 @@ public class Shizuku {
         }
     };
 
-    private static final IBinder.DeathRecipient DEATH_RECIPIENT = () -> {
+    /** Guards the change from one binder to the next. Not held while the server is called. */
+    private static final Object BINDER_LOCK = new Object();
+
+    /** Guarded by [BINDER_LOCK]: the recipient linked to the current binder. */
+    private static IBinder.DeathRecipient deathRecipient;
+
+    /** Of one binder, so that a late report about an old one cannot take the new one away. */
+    private static class BinderDeath implements IBinder.DeathRecipient {
+
+        private final IBinder of;
+
+        private BinderDeath(IBinder of) {
+            this.of = of;
+        }
+
+        @Override
+        public void binderDied() {
+            synchronized (BINDER_LOCK) {
+                if (binder != of) return;
+                clearBinderLocked();
+            }
+            scheduleBinderDeadListeners();
+        }
+    }
+
+    private static void clearBinderLocked() {
         binderReady = false;
-        onBinderReceived(null, null);
-    };
+        binder = null;
+        service = null;
+        deathRecipient = null;
+        serverUid = -1;
+        serverApiVersion = -1;
+        serverPatchVersion = -1;
+        serverContext = null;
+        permissionGranted = false;
+        shouldShowRequestPermissionRationale = false;
+        preV11 = false;
+    }
 
     private static boolean attachApplicationV13(IBinder binder, String packageName) throws RemoteException {
         boolean result;
@@ -125,50 +159,55 @@ public class Shizuku {
 
     @RestrictTo(LIBRARY_GROUP_PREFIX)
     public static void onBinderReceived(@Nullable IBinder newBinder, String packageName) {
-        if (binder == newBinder) return;
+        synchronized (BINDER_LOCK) {
+            if (binder == newBinder) return;
+
+            if (binder != null && deathRecipient != null) {
+                try {
+                    binder.unlinkToDeath(deathRecipient, 0);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            if (newBinder == null) {
+                clearBinderLocked();
+            } else {
+                binder = newBinder;
+                service = IShizukuService.Stub.asInterface(newBinder);
+                preV11 = false;
+
+                deathRecipient = new BinderDeath(newBinder);
+                try {
+                    newBinder.linkToDeath(deathRecipient, 0);
+                } catch (Throwable e) {
+                    // The binder arrived already dead, which is not an attach that worked: the line
+                    // here said "attachApplication" and nothing else, so a failed handover was
+                    // logged as a successful one.
+                    Log.w("ShizukuApplication", "linkToDeath failed", e);
+                }
+            }
+        }
 
         if (newBinder == null) {
-            binder = null;
-            service = null;
-            serverUid = -1;
-            serverApiVersion = -1;
-            serverPatchVersion = -1;
-            serverContext = null;
-            permissionGranted = false;
-            shouldShowRequestPermissionRationale = false;
-            preV11 = false;
-            binderReady = false;
-
             scheduleBinderDeadListeners();
-        } else {
-            if (binder != null) {
-                binder.unlinkToDeath(DEATH_RECIPIENT, 0);
-            }
-            binder = newBinder;
-            service = IShizukuService.Stub.asInterface(newBinder);
+            return;
+        }
 
-            try {
-                binder.linkToDeath(DEATH_RECIPIENT, 0);
-            } catch (Throwable e) {
-                // The binder arrived already dead, which is not an attach that worked: the line
-                // here said "attachApplication" and nothing else, so a failed handover was
-                // logged as a successful one.
-                Log.w("ShizukuApplication", "linkToDeath failed", e);
-            }
+        boolean attached = true;
+        try {
+            attached = attachApplicationV13(newBinder, packageName) || attachApplicationV11(newBinder, packageName);
+            Log.i("ShizukuApplication", "attachApplication");
+        } catch (Throwable e) {
+            Log.w("ShizukuApplication", Log.getStackTraceString(e));
+        }
 
-            try {
-                if (!attachApplicationV13(binder, packageName) && !attachApplicationV11(binder, packageName)) {
-                    preV11 = true;
-                }
-                Log.i("ShizukuApplication", "attachApplication");
-            } catch (Throwable e) {
-                Log.w("ShizukuApplication", Log.getStackTraceString(e));
-            }
-
-            if (preV11) {
+        if (!attached) {
+            synchronized (BINDER_LOCK) {
+                if (binder != newBinder) return;
+                preV11 = true;
                 binderReady = true;
-                scheduleBinderReceivedListeners();
             }
+            scheduleBinderReceivedListeners();
         }
     }
 
@@ -368,18 +407,20 @@ public class Shizuku {
     }
 
     private static void scheduleBinderDeadListeners() {
+        // A copy, as a listener called from here may remove itself or add another.
+        List<ListenerHolder<OnBinderDeadListener>> snapshot;
         synchronized (RECEIVED_LISTENERS) {
-            for (ListenerHolder<OnBinderDeadListener> holder : DEAD_LISTENERS) {
-                if (holder.handler != null) {
-                    holder.handler.post(holder.listener::onBinderDead);
+            snapshot = new ArrayList<>(DEAD_LISTENERS);
+        }
+        for (ListenerHolder<OnBinderDeadListener> holder : snapshot) {
+            if (holder.handler != null) {
+                holder.handler.post(holder.listener::onBinderDead);
+            } else {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    holder.listener.onBinderDead();
                 } else {
-                    if (Looper.myLooper() == Looper.getMainLooper()) {
-                        holder.listener.onBinderDead();
-                    } else {
-                        MAIN_HANDLER.post(holder.listener::onBinderDead);
-                    }
+                    MAIN_HANDLER.post(holder.listener::onBinderDead);
                 }
-
             }
         }
     }
@@ -423,16 +464,18 @@ public class Shizuku {
     }
 
     private static void scheduleRequestPermissionResultListener(int requestCode, int result) {
+        List<ListenerHolder<OnRequestPermissionResultListener>> snapshot;
         synchronized (RECEIVED_LISTENERS) {
-            for (ListenerHolder<OnRequestPermissionResultListener> holder : PERMISSION_LISTENERS) {
-                if (holder.handler != null) {
-                    holder.handler.post(() -> holder.listener.onRequestPermissionResult(requestCode, result));
+            snapshot = new ArrayList<>(PERMISSION_LISTENERS);
+        }
+        for (ListenerHolder<OnRequestPermissionResultListener> holder : snapshot) {
+            if (holder.handler != null) {
+                holder.handler.post(() -> holder.listener.onRequestPermissionResult(requestCode, result));
+            } else {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    holder.listener.onRequestPermissionResult(requestCode, result);
                 } else {
-                    if (Looper.myLooper() == Looper.getMainLooper()) {
-                        holder.listener.onRequestPermissionResult(requestCode, result);
-                    } else {
-                        MAIN_HANDLER.post(() -> holder.listener.onRequestPermissionResult(requestCode, result));
-                    }
+                    MAIN_HANDLER.post(() -> holder.listener.onRequestPermissionResult(requestCode, result));
                 }
             }
         }
@@ -440,10 +483,12 @@ public class Shizuku {
 
     @NonNull
     protected static IShizukuService requireService() {
-        if (service == null) {
+        // Read once: it can be cleared by the server's death between a check and a second read.
+        IShizukuService s = service;
+        if (s == null) {
             throw new IllegalStateException("binder haven't been received");
         }
-        return service;
+        return s;
     }
 
     /**
@@ -467,7 +512,7 @@ public class Shizuku {
      */
     public static boolean pingBinder() {
         IBinder b = binder;
-        return binder != null && binder.pingBinder();
+        return b != null && b.pingBinder();
     }
 
     private static RuntimeException rethrowAsRuntimeException(RemoteException e) {
@@ -621,7 +666,8 @@ public class Shizuku {
         /**
          * Tag is used to distinguish different services.
          * <p>If you want to obfuscate the user service class, you need to set a stable tag.
-         * <p>By default, user service is shared by the same packages installed in all users.
+         * <p>Each user has its own services: the same package in a work profile does not share them.
+         * (Servers older than this library shared them between all users.)
          *
          * @param tag Tag
          */
