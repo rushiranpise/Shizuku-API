@@ -1,5 +1,6 @@
 package rikka.shizuku.server.util;
 
+import android.os.Build;
 import android.util.Log;
 
 import java.io.IOException;
@@ -30,7 +31,13 @@ public class Logger {
     }
 
     public boolean isLoggable(String tag, int level) {
-        return true;
+        if (LOGGER != null || level >= Log.INFO) {
+            return true;
+        }
+        String checkTag = (Build.VERSION.SDK_INT < Build.VERSION_CODES.N && tag != null && tag.length() > 23)
+                ? tag.substring(0, 23)
+                : tag;
+        return Log.isLoggable(checkTag, level);
     }
 
     public void v(String msg) {
