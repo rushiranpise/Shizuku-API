@@ -75,6 +75,10 @@ public abstract class UserServiceRecord {
     public void setBinder(IBinder binder) {
         LOGGER.v("Binder received for service record %s", token);
 
+        // The binder is the answer the timeout was waiting for. Leaving this set made the manager
+        // treat the record as one whose start is still under way: when the service later died,
+        // the record was kept and no new start was made, so the client waited for a binder that
+        // was never coming.
         starting = false;
         Runnable timeout = startTimeoutCallback;
         startTimeoutCallback = null;
