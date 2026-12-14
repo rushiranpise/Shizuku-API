@@ -10,14 +10,17 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public abstract class RishService {
 
     private static final String TAG = "RishService";
 
-    private static final Map<Integer, RishHost> HOSTS = new HashMap<>();
+    /** By the client's pid. An ended one stays until its exit code has been asked for. */
+    private static final Map<Integer, RishHost> HOSTS = new ConcurrentHashMap<>();
+
+    private static final long EXIT_CODE_KEPT_MS = 60 * 1000;
 
     private static final boolean IS_ROOT = Os.getuid() == 0;
 
@@ -35,24 +38,29 @@ public abstract class RishService {
         // Under root, keep env unless RISH_PRESERVE_ENV=0 is set.
 
         boolean allowEnv = IS_ROOT;
-        for (String e : env) {
-            if ("RISH_PRESERVE_ENV=1".equals(e)) {
-                allowEnv = true;
-                break;
-            } else if ("RISH_PRESERVE_ENV=0".equals(e)) {
-                allowEnv = false;
-                break;
+        if (env != null) {
+            for (String e : env) {
+                if ("RISH_PRESERVE_ENV=1".equals(e)) {
+                    allowEnv = true;
+                    break;
+                } else if ("RISH_PRESERVE_ENV=0".equals(e)) {
+                    allowEnv = false;
+                    break;
+                }
             }
         }
         if (!allowEnv) {
             env = null;
         }
 
-        RishHost host = new RishHost(args, env, dir, tty, stdin, stdout, stderr);
-        host.start();
-        Log.d(TAG, "Forked " + host.getPid());
+        // The ones whose client never came back for the exit code.
+        HOSTS.values().removeIf(old -> old.exitedLongerAgoThan(EXIT_CODE_KEPT_MS));
 
+        final RishHost host = new RishHost(args, env, dir, tty, stdin, stdout, stderr);
+        // Started first: one that could not be started has no process to resize or ask about.
+        host.start();
         HOSTS.put(callingPid, host);
+        Log.d(TAG, "Forked " + host.getPid());
     }
 
     private void setWindowSize(long size) {
@@ -76,7 +84,9 @@ public abstract class RishService {
             return -1;
         }
 
-        return host.getExitCode();
+        int exitCode = host.getExitCode();
+        HOSTS.remove(callingPid, host);
+        return exitCode;
     }
 
     public abstract void enforceCallingPermission(String func);
