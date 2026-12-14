@@ -81,10 +81,14 @@ public class ClientManager<ConfigMgr extends ConfigManager> {
         clientRecords.put(clientKey, clientRecord);
 
         // Read again now that the record can be found: an answer given since the first read went
-        // to the records there were then, and this one was not among them.
-        entry = configManager.find(uid);
-        if (entry != null) {
-            clientRecord.allowed = entry.isAllowed();
+        // to the records there were then, and this one was not among them. Under the lock the
+        // config is changed with: an answer given between the read and the write here would be
+        // overwritten by the state before it.
+        synchronized (configManager) {
+            entry = configManager.find(uid);
+            if (entry != null) {
+                clientRecord.allowed = entry.isAllowed();
+            }
         }
         if (!binder.isBinderAlive()) {
             // It may have died before the record was there for its death to remove.
