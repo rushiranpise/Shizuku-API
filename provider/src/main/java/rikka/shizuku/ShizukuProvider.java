@@ -133,7 +133,7 @@ public class ShizukuProvider extends ContentProvider {
             receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
-                    BinderContainer container = intent.getParcelableExtra(EXTRA_BINDER);
+                    BinderContainer container = getBinderContainer(intent);
                     if (container != null && container.binder != null) {
                         Log.i(TAG, "binder received from broadcast");
                         Shizuku.onBinderReceived(container.binder, context.getPackageName());
@@ -164,7 +164,7 @@ public class ShizukuProvider extends ContentProvider {
         if (reply != null) {
             reply.setClassLoader(BinderContainer.class.getClassLoader());
 
-            BinderContainer container = reply.getParcelable(EXTRA_BINDER);
+            BinderContainer container = getBinderContainer(reply);
             if (container != null && container.binder != null) {
                 Log.i(TAG, "Binder received from other process");
                 Shizuku.onBinderReceived(container.binder, context.getPackageName());
@@ -230,7 +230,7 @@ public class ShizukuProvider extends ContentProvider {
             return;
         }
 
-        BinderContainer container = extras.getParcelable(EXTRA_BINDER);
+        BinderContainer container = getBinderContainer(extras);
         if (container != null && container.binder != null) {
             Log.d(TAG, "binder received");
 
@@ -255,6 +255,24 @@ public class ShizukuProvider extends ContentProvider {
 
         reply.putParcelable(EXTRA_BINDER, new BinderContainer(binder));
         return true;
+    }
+
+    // The typed overloads exist only from API 33; below that the deprecated
+    // untyped ones are the only way to read the binder back out.
+    @SuppressWarnings("deprecation")
+    private static BinderContainer getBinderContainer(Bundle bundle) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return bundle.getParcelable(EXTRA_BINDER, BinderContainer.class);
+        }
+        return bundle.getParcelable(EXTRA_BINDER);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static BinderContainer getBinderContainer(Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(EXTRA_BINDER, BinderContainer.class);
+        }
+        return intent.getParcelableExtra(EXTRA_BINDER);
     }
 
     // no other provider methods

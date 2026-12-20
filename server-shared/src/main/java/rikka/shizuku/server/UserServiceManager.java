@@ -14,6 +14,7 @@ import android.annotation.SuppressLint;
 import android.content.ComponentName;
 import android.content.pm.PackageInfo;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -47,6 +48,16 @@ public abstract class UserServiceManager {
     public UserServiceManager() {
     }
 
+    // The typed overload exists only from API 33; below that the deprecated
+    // untyped one is the only way to read the component back out.
+    @SuppressWarnings("deprecation")
+    private static ComponentName getComponentName(Bundle options) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return options.getParcelable(USER_SERVICE_ARG_COMPONENT, ComponentName.class);
+        }
+        return options.getParcelable(USER_SERVICE_ARG_COMPONENT);
+    }
+
     public PackageInfo ensureCallingPackageForUserService(String packageName, int appId, int userId) {
         @SuppressLint("UnsafeOptInUsageError")
         PackageInfo packageInfo = PackageManagerApis.getPackageInfoNoThrow(packageName, 0x00002000 /*PackageManager.MATCH_UNINSTALLED_PACKAGES*/, userId);
@@ -61,7 +72,7 @@ public abstract class UserServiceManager {
     }
 
     public int removeUserService(IShizukuServiceConnection conn, Bundle options) {
-        ComponentName componentName = Objects.requireNonNull(options.getParcelable(USER_SERVICE_ARG_COMPONENT), "component is null");
+        ComponentName componentName = Objects.requireNonNull(getComponentName(options), "component is null");
 
         int uid = Binder.getCallingUid();
         int appId = UserHandleCompat.getAppId(uid);
@@ -107,7 +118,7 @@ public abstract class UserServiceManager {
         int appId = UserHandleCompat.getAppId(uid);
         int userId = UserHandleCompat.getUserId(uid);
 
-        ComponentName componentName = Objects.requireNonNull(options.getParcelable(USER_SERVICE_ARG_COMPONENT), "component is null");
+        ComponentName componentName = Objects.requireNonNull(getComponentName(options), "component is null");
         String packageName = Objects.requireNonNull(componentName.getPackageName(), "package is null");
         PackageInfo packageInfo = ensureCallingPackageForUserService(packageName, appId, userId);
 
@@ -221,7 +232,7 @@ public abstract class UserServiceManager {
         String cmd = getUserServiceStartCmd(record, key, token, packageName, classname, processNameSuffix, callingUid, use32Bits && AbiUtil.has32Bit(), debug);
         int exitCode;
         try {
-            java.lang.Process process = Runtime.getRuntime().exec("sh");
+            java.lang.Process process = Runtime.getRuntime().exec(new String[]{"sh"});
             OutputStream os = process.getOutputStream();
             os.write(cmd.getBytes());
             os.flush();
