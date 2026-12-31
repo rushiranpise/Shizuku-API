@@ -58,7 +58,9 @@ public class UserService {
         IBinder service;
 
         try {
+            StartupTrace.mark("systemMain begin");
             ActivityThread activityThread = ActivityThread.systemMain();
+            StartupTrace.mark("systemMain end");
             Context systemContext = activityThread.getSystemContext();
 
             DdmHandleAppName.setAppName(name != null ? name : pkg + ":user_service", userId);
@@ -68,10 +70,13 @@ public class UserService {
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
                             ? UserHandleHidden.of(userId)
                             : new UserHandleHidden(userId));
+            StartupTrace.mark("createPackageContextAsUser begin");
             Context context = Refine.<ContextHidden>unsafeCast(systemContext).createPackageContextAsUser(pkg, Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY, userHandle);
 
+            StartupTrace.mark("createPackageContextAsUser end");
             Application application = null;
             try {
+                StartupTrace.mark("makeApplication begin");
                 Field mPackageInfo = context.getClass().getDeclaredField("mPackageInfo");
                 mPackageInfo.setAccessible(true);
                 Object loadedApk = mPackageInfo.get(context);
@@ -87,18 +92,23 @@ public class UserService {
                 application = null;
             }
 
+            StartupTrace.mark("makeApplication end / getClassLoader begin");
             ClassLoader classLoader = (application != null ? application.getClassLoader() : context.getClassLoader());
+            StartupTrace.mark("getClassLoader end / loadClass begin");
             Class<?> serviceClass = classLoader.loadClass(cls);
+            StartupTrace.mark("loadClass end / lookup constructor begin");
             Constructor<?> constructorWithContext = null;
             try {
                 constructorWithContext = serviceClass.getConstructor(Context.class);
             } catch (NoSuchMethodException | SecurityException ignored) {
             }
+            StartupTrace.mark("lookup constructor end / invoke begin");
             if (constructorWithContext != null) {
                 service = (IBinder) constructorWithContext.newInstance(application != null ? application : context);
             } else {
                 service = (IBinder) serviceClass.newInstance();
             }
+            StartupTrace.mark("invoke end");
         } catch (Throwable tr) {
             Log.w(TAG, String.format("unable to start service %s/%s...", pkg, cls), tr);
             return null;

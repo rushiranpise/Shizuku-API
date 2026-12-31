@@ -26,7 +26,7 @@ public class ClientManager<ConfigMgr extends ConfigManager> {
     }
 
     public List<ClientRecord> findClients(int uid) {
-        synchronized (this) {
+        synchronized (clientRecords) {
             List<ClientRecord> res = new ArrayList<>();
             for (ClientRecord clientRecord : clientRecords) {
                 if (clientRecord.uid == uid) {
@@ -38,9 +38,11 @@ public class ClientManager<ConfigMgr extends ConfigManager> {
     }
 
     public ClientRecord findClient(int uid, int pid) {
-        for (ClientRecord clientRecord : clientRecords) {
-            if (clientRecord.pid == pid && clientRecord.uid == uid) {
-                return clientRecord;
+        synchronized (clientRecords) {
+            for (ClientRecord clientRecord : clientRecords) {
+                if (clientRecord.pid == pid && clientRecord.uid == uid) {
+                    return clientRecord;
+                }
             }
         }
         return null;
@@ -63,9 +65,13 @@ public class ClientManager<ConfigMgr extends ConfigManager> {
     }
 
     public ClientRecord addClient(int uid, int pid, IShizukuApplication client, String packageName, int apiVersion) {
+        return addClient(uid, pid, client, packageName, apiVersion, configManager.find(uid));
+    }
+
+    public ClientRecord addClient(int uid, int pid, IShizukuApplication client, String packageName,
+                                  int apiVersion, ConfigPackageEntry entry) {
         ClientRecord clientRecord = new ClientRecord(uid, pid, client, packageName, apiVersion);
 
-        ConfigPackageEntry entry = configManager.find(uid);
         if (entry != null && entry.isAllowed()) {
             clientRecord.allowed = true;
         }

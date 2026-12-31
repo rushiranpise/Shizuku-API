@@ -25,7 +25,7 @@ public abstract class UserServiceRecord {
                 return;
             }
 
-            LOGGER.v("Remove service record %s since it does not run as a daemon and all connections are gone", token);
+            LOGGER.v("Remove service record since it does not run as a daemon and all connections are gone");
             removeSelf();
         }
     }
@@ -34,6 +34,8 @@ public abstract class UserServiceRecord {
 
     private final IBinder.DeathRecipient deathRecipient;
     public final int versionCode;
+    int ownerUid;
+    String ownerPackage;
     public String token;
     public IBinder service;
     public final RemoteCallbackList<IShizukuServiceConnection> callbacks = new ConnectionList();
@@ -44,7 +46,7 @@ public abstract class UserServiceRecord {
         this.versionCode = versionCode;
         this.token = UUID.randomUUID().toString() + "-" + System.currentTimeMillis();
         this.deathRecipient = () -> {
-            LOGGER.v("Binder for service record %s is dead", token);
+            LOGGER.v("Binder for service record is dead");
             removeSelf();
         };
         this.daemon = daemon;
@@ -52,16 +54,16 @@ public abstract class UserServiceRecord {
 
     public void setStartingTimeout(long timeoutMillis) {
         if (starting) {
-            LOGGER.w("Service record %s is already starting", token);
+            LOGGER.w("Service record is already starting");
             return;
         }
 
-        LOGGER.v("Set starting timeout for service record %s: %d", token, timeoutMillis);
+        LOGGER.v("Set starting timeout for service record: %d", timeoutMillis);
 
         starting = true;
         startTimeoutCallback = () -> {
             if (starting) {
-                LOGGER.w("Service record %s is not started in %d ms", token, timeoutMillis);
+                LOGGER.w("Service record is not started in %d ms", timeoutMillis);
                 removeSelf();
             }
         };
@@ -73,7 +75,7 @@ public abstract class UserServiceRecord {
     }
 
     public void setBinder(IBinder binder) {
-        LOGGER.v("Binder received for service record %s", token);
+        LOGGER.v("Binder received for service record");
 
         HandlerUtil.getMainHandler().removeCallbacks(startTimeoutCallback);
         // The binder is the answer the timeout was waiting for. Leaving this set made the manager
@@ -87,35 +89,35 @@ public abstract class UserServiceRecord {
         try {
             binder.linkToDeath(deathRecipient, 0);
         } catch (Throwable tr) {
-            LOGGER.w("linkToDeath %s", token);
+            LOGGER.w("linkToDeath");
         }
 
         broadcastBinderReceived();
     }
 
     public void broadcastBinderReceived() {
-        LOGGER.v("Broadcast binder received for service record %s", token);
+        LOGGER.v("Broadcast binder received for service record");
 
         int count = callbacks.beginBroadcast();
         for (int i = 0; i < count; i++) {
             try {
                 callbacks.getBroadcastItem(i).connected(service);
             } catch (Throwable e) {
-                LOGGER.w("Failed to call connected %s", token);
+                LOGGER.w("Failed to call connected");
             }
         }
         callbacks.finishBroadcast();
     }
 
     public void broadcastBinderDied() {
-        LOGGER.v("Broadcast binder died for service record %s", token);
+        LOGGER.v("Broadcast binder died for service record");
 
         int count = callbacks.beginBroadcast();
         for (int i = 0; i < count; i++) {
             try {
                 callbacks.getBroadcastItem(i).died();
             } catch (Throwable e) {
-                LOGGER.w("Failed to call died %s", token);
+                LOGGER.w("Failed to call died");
             }
         }
         callbacks.finishBroadcast();
@@ -135,7 +137,7 @@ public abstract class UserServiceRecord {
                 data.writeInterfaceToken(service.getInterfaceDescriptor());
                 service.transact(USER_SERVICE_TRANSACTION_destroy, data, reply, Binder.FLAG_ONEWAY);
             } catch (Throwable e) {
-                LOGGER.w("Failed to call destroy %s", token);
+                LOGGER.w("Failed to call destroy");
             } finally {
                 data.recycle();
                 reply.recycle();
