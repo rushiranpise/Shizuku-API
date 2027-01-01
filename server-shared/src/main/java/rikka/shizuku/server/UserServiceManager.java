@@ -23,7 +23,6 @@ import android.util.ArrayMap;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Executor;
@@ -42,7 +41,6 @@ public abstract class UserServiceManager {
 
     private final Executor executor = Executors.newSingleThreadExecutor();
     private final Map<String, UserServiceRecord> userServiceRecords = Collections.synchronizedMap(new ArrayMap<>());
-    private final Map<String, List<UserServiceRecord>> packageUserServiceRecords = Collections.synchronizedMap(new ArrayMap<>());
 
     public UserServiceManager() {
     }
@@ -54,7 +52,8 @@ public abstract class UserServiceManager {
             throw new SecurityException("unable to find package " + packageName);
         }
 
-        if (UserHandleCompat.getAppId(packageInfo.applicationInfo.uid) != appId) {
+        if (UserHandleCompat.getAppId(packageInfo.applicationInfo.uid) != appId
+                || UserHandleCompat.getUserId(packageInfo.applicationInfo.uid) != userId) {
             throw new SecurityException("package " + packageName + " is not owned by " + appId);
         }
         return packageInfo;
@@ -72,7 +71,7 @@ public abstract class UserServiceManager {
 
         String className = Objects.requireNonNull(componentName.getClassName(), "class is null");
         String tag = options.getString(USER_SERVICE_ARG_TAG);
-        String key = packageName + ":" + (tag != null ? tag : className);
+        String key = UserServiceKey.of(uid, packageName, tag, className);
 
         // API < 13.1.4 will not send USER_SERVICE_ARG_REMOVE, true by default
         boolean remove = true;
@@ -100,6 +99,7 @@ public abstract class UserServiceManager {
     }
 
     public int addUserService(IShizukuServiceConnection conn, Bundle options, int callingApiVersion) {
+        StartupTrace.mark("addUserService request");
         Objects.requireNonNull(conn, "connection is null");
         Objects.requireNonNull(options, "options is null");
 
@@ -121,7 +121,7 @@ public abstract class UserServiceManager {
         boolean noCreate = options.getBoolean(USER_SERVICE_ARG_NO_CREATE, false);
         boolean daemon = options.getBoolean(USER_SERVICE_ARG_DAEMON, true);
         boolean use32Bits = options.getBoolean(USER_SERVICE_ARG_USE_32_BIT_APP_PROCESS, false);
-        String key = packageName + ":" + (tag != null ? tag : className);
+        String key = UserServiceKey.of(uid, packageName, tag, className);
 
         synchronized (this) {
             UserServiceRecord record = getUserServiceRecordLocked(key);
@@ -155,6 +155,7 @@ public abstract class UserServiceManager {
                     newRecord.setStartingTimeout(DateUtils.SECOND_IN_MILLIS * 30);
 
                     Runnable runnable = () -> startUserService(newRecord, key, newRecord.token, packageName, className, processNameSuffix, uid, use32Bits, debug);
+                    StartupTrace.mark("process queued");
                     executor.execute(runnable);
                     return 0;
                 }
@@ -172,11 +173,11 @@ public abstract class UserServiceManager {
 
         if (record != null) {
             if (record.versionCode != versionCode) {
-                LOGGER.v("Remove service record %s (%s) because version code not matched (old=%d, new=%d)", key, record.token, record.versionCode, versionCode);
+                LOGGER.v("Remove service record %s because version code not matched (old=%d, new=%d)", key, record.versionCode, versionCode);
             } else if (!record.starting && (record.service == null || !record.service.pingBinder())) {
-                LOGGER.v("Service in record %s (%s) is dead", key, record.token);
+                LOGGER.v("Service in record %s is dead", key);
             } else {
-                LOGGER.i("Found existing service record %s (%s)", key, record.token);
+                LOGGER.i("Found existing service record %s", key);
 
                 if (record.daemon != daemon) {
                     record.setDaemon(daemon);
@@ -187,6 +188,7 @@ public abstract class UserServiceManager {
             removeUserServiceLocked(record);
         }
 
+        StartupTrace.mark("record create begin");
         record = new UserServiceRecord(versionCode, daemon) {
 
             @Override
@@ -197,18 +199,13 @@ public abstract class UserServiceManager {
             }
         };
 
-        String packageName = packageInfo.packageName;
-        List<UserServiceRecord> list = packageUserServiceRecords.get(packageName);
-        if (list == null) {
-            list = Collections.synchronizedList(new ArrayList<>());
-            packageUserServiceRecords.put(packageName, list);
-        }
-        list.add(record);
-
+        record.ownerUid = packageInfo.applicationInfo.uid;
+        record.ownerPackage = packageInfo.packageName;
         onUserServiceRecordCreated(record, packageInfo);
 
+        StartupTrace.mark("record create end");
         userServiceRecords.put(key, record);
-        LOGGER.i("New service record %s (%s): version=%d, daemon=%s, apk=%s", key, record.token, versionCode, Boolean.toString(daemon), packageInfo.applicationInfo.sourceDir);
+        LOGGER.i("New service record %s: version=%d, daemon=%s, apk=%s", key, versionCode, Boolean.toString(daemon), packageInfo.applicationInfo.sourceDir);
         return record;
     }
 
@@ -216,17 +213,20 @@ public abstract class UserServiceManager {
             UserServiceRecord record, String key, String token, String packageName,
             String classname, String processNameSuffix, int callingUid, boolean use32Bits, boolean debug) {
 
-        LOGGER.v("Starting process for service record %s (%s)...", key, token);
+        LOGGER.v("Starting process for service record %s...", key);
 
+        StartupTrace.mark("process dequeued");
         String cmd = getUserServiceStartCmd(record, key, token, packageName, classname, processNameSuffix, callingUid, use32Bits && AbiUtil.has32Bit(), debug);
         int exitCode;
         try {
+            StartupTrace.mark("process exec");
             java.lang.Process process = Runtime.getRuntime().exec("sh");
             OutputStream os = process.getOutputStream();
             os.write(cmd.getBytes());
             os.flush();
             os.close();
 
+            StartupTrace.mark("process command sent");
             exitCode = process.waitFor();
         } catch (Throwable e) {
             throw new IllegalStateException(e.getMessage());
@@ -256,14 +256,15 @@ public abstract class UserServiceManager {
             // attaching process with a RuntimeException it cannot act on and left that process
             // running with nobody holding it; it is told to destroy itself instead, which is what
             // it would have been told had the record still existed.
-            LOGGER.w("Received binder for unknown/expired token %s; destroying the attaching service", token);
+            LOGGER.w("Received binder for unknown/expired token; destroying the attaching service");
             destroyOrphanBinder(binder);
             return;
         }
 
-        LOGGER.v("Received binder for service record %s", token);
+        LOGGER.v("Received binder for service record");
 
         UserServiceRecord record = entry.getValue();
+        StartupTrace.mark("service attached");
         record.setBinder(binder);
     }
 
@@ -303,14 +304,14 @@ public abstract class UserServiceManager {
     }
 
     public void removeUserServicesForPackage(String packageName) {
-        List<UserServiceRecord> list = packageUserServiceRecords.get(packageName);
-        if (list != null) {
-            for (UserServiceRecord record : list) {
-                record.removeSelf();
-                LOGGER.i("Remove user service %s for package %s", record.token, packageName);
-            }
-            packageUserServiceRecords.remove(packageName);
-        }
+        removeUserServicesForPackage(packageName, -1);
     }
 
+    public synchronized void removeUserServicesForPackage(String packageName, int uid) {
+        for (UserServiceRecord record : new ArrayList<>(userServiceRecords.values())) {
+            if (packageName.equals(record.ownerPackage) && (uid == -1 || record.ownerUid == uid)) {
+                removeUserServiceLocked(record);
+            }
+        }
+    }
 }

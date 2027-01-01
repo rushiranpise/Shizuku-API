@@ -610,11 +610,12 @@ public class Shizuku {
         }
 
         /**
-         * Tag is used to distinguish different services.
-         * <p>If you want to obfuscate the user service class, you need to set a stable tag.
-         * <p>By default, user service is shared by the same packages installed in all users.
+         * Identifies a service within the calling package and Android user. The same package
+         * using the same tag in another user or work profile gets a separate service instance.
+         * <p>Without a tag, the service class name identifies the service within that scope.
+         * Set a stable tag if you obfuscate the service class.
          *
-         * @param tag Tag
+         * @param tag stable identifier for this service
          */
         public UserServiceArgs tag(@NonNull String tag) {
             this.tag = tag;
